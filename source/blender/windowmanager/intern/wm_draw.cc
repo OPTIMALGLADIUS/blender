@@ -780,17 +780,6 @@ static void wm_draw_region_buffer_create(Scene *scene,
     region->runtime->draw_buffer->bound_view = -1;
     region->runtime->draw_buffer->stereo = stereo;
 
-    /* A freshly allocated draw buffer contains undefined memory. Only painting `drawrct` (a
-     * partial redraw left over from a previous frame, e.g. a hovered button) would leave the rest
-     * of the region showing that undefined memory, which reads back as colored noise. This is
-     * especially visible on Vulkan/Android where the memory is not zeroed. Force a full redraw of
-     * the region, and start the buffer from a defined color in case the draw callback bails out
-     * (e.g. `do_lock`) or does not cover the whole region. */
-    region->runtime->drawrct = rcti{};
-    region->runtime->do_draw &= ~(RGN_DRAW_PARTIAL | RGN_DRAW_NO_REBUILD |
-                                  RGN_DRAW_EDITOR_OVERLAYS);
-    region->runtime->do_draw |= RGN_DRAW;
-
     if (region->runtime->draw_buffer->offscreen) {
       /* Transparent black, matching the clear used for popup regions, so that this stays a no-op
        * for regions that blend over the window frame-buffer. */
@@ -800,6 +789,32 @@ static void wm_draw_region_buffer_create(Scene *scene,
                         clear_color);
     }
   }
+
+  /* Off-screen region buffers must never end up holding undefined memory.
+   *
+   * A freshly allocated buffer is undefined memory, and only painting `drawrct` (a partial redraw
+   * left over from a previous frame, e.g. a hovered button) would leave the rest of the region
+   * showing that memory, which reads back as colored noise.
+   *
+   * The same happens on tile-based drivers (ARM Mali) when an *existing* buffer is only partially
+   * repainted: the render pass covers a sub-rectangle of the tile-compressed attachment, and the
+   * tiles outside of the scissor are stored from uninitialized tile memory instead of keeping
+   * their previous content. That replaces the whole region with noise (structured in tile-sized
+   * blocks), which then stays on screen until the region happens to be redrawn in full.
+   *
+   * Regions without a viewport are cheap to repaint, so on Android/Vulkan always repaint them in
+   * full and ignore any partial redraw request. Viewport backed regions (3D view, image editor,
+   * ...) keep the optimization since a full repaint would re-render their scene. */
+#ifdef __ANDROID__
+  if (GPU_backend_get_type() == GPU_BACKEND_VULKAN && region->runtime->draw_buffer &&
+      region->runtime->draw_buffer->offscreen)
+  {
+    region->runtime->drawrct = rcti{};
+    region->runtime->do_draw &= ~(RGN_DRAW_PARTIAL | RGN_DRAW_NO_REBUILD |
+                                  RGN_DRAW_EDITOR_OVERLAYS);
+    region->runtime->do_draw |= RGN_DRAW;
+  }
+#endif
 }
 
 static void wm_draw_region_bind(ARegion *region, int view)
