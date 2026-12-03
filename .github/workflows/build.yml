@@ -148,3 +148,4 @@ jobs:
           name: blender-android-apks-${{ github.sha }}
           path: artifacts/blender_full.apk
           if-no-files-found: error
+          archive: false
